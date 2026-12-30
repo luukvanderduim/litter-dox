@@ -10,7 +10,7 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.89.0"
 keywords = ["documentation", "literate-programming", "proc-macro", "markdown"]
 categories = ["development-tools", "rust-patterns"]
-include = ["src/**/*", "LICENSE-*", "README.md", "Cargo.toml"]
+include = ["src/**/*", "LICENSE-*", "README.md", "CHANGELOG.md", "Cargo.toml"]
 
 [lib]
 proc-macro = true
