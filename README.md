@@ -43,6 +43,8 @@ First add `litter-dox` to dependencies in `Cargo.toml`.
 litter-dox = "0.1.0"
 ```
 
+note: `litter-dox` requires Rust 1.89 or later.
+
 `litter-dox` provides two macros to help refer to code fragments and back to documentation:
 1. `#[litter]`
 2. `litter_anchors!`
@@ -111,21 +113,22 @@ The backlink in the generated fragment is computed relative to the fragment dire
 
 #### Anchors
 
-Users can either manually add fragment-link anchors, or use a macro to have anchors added to links automatically.  
-Manually adding anchor looks like this:
-`<a id="fibonacci"></a>`  
+Anchors make the 'return to documentation' link land on the right spot. Users can add them in three ways:
 
-or add `litter_dox::litter_anchors!()` in a source file.
+1. Add an anchor manually:
+   `<a id="fibonacci"></a>`
+2. Add `litter_dox::litter_anchors!()` in a source file:
 
-```rust
-litter_dox::litter_anchors!();
-```
+   ```rust
+   litter_dox::litter_anchors!();
+   ```
 
-This function-like proc-macro resolves relative links in the document and adds the appropriate anchor in front of any link that points to an existing fragment - provided the anchor does not already exist in the document.
-Because link targets are resolved relative to the document, links such as `litdox/foo.md`, `./litdox/foo.md` or `crates/core/litdox/foo.md` are recognized regardless of where the document lives.
-This flexibility allows users to move the generated anchor around to wherever they deem it fitting.
+   This function-like proc-macro resolves relative links in the document and adds the appropriate anchor in front of any link that points to an existing fragment - provided the anchor does not already exist in the document.
+   Because link targets are resolved relative to the document, links such as `litdox/foo.md`, `./litdox/foo.md` or `crates/core/litdox/foo.md` are recognized regardless of where the document lives.
+   This flexibility allows users to move the generated anchor around to wherever they deem it fitting.
+3. Set `LITTER_DOX_ANCHORS=auto` and let every `#[litter]` item insert its own anchor into its return document. See [Environment variables](#environment-variables).
 
-As an alternative, set `LITTER_DOX_ANCHORS=auto` to let each `#[litter]` item insert its own anchor into its return document. See [Environment variables](#environment-variables).
+note: updating a document creates a `.litter-dox.lock` file next to it. Add it to your version control ignore file.
 
 #### Environment variables
 
@@ -134,14 +137,14 @@ Set `LITTER_DOX_PATH` to use another directory. Relative paths are resolved agai
 
 `LITTER_DOX_ROOT` overrides the documentation root used to resolve `doc` arguments and the default `README.md`. Relative paths are resolved against the crate root.
 
-`LITTER_DOX_ANCHORS` controls whether `#[litter]` inserts anchors into the return document:
+`LITTER_DOX_ANCHORS` controls whether `#[litter]` adds anchors to the return document:
 
 - `off` (default): `#[litter]` only writes fragments; add anchors manually or via `litter_anchors!()`.
-- `auto`: every `#[litter]` inserts `<a id="name"></a>` in front of a matching link in its return document when the anchor is missing. The document is locked using `.litter-dox.lock` next to it and written atomically, so parallel crate builds can update a shared document safely. The document is registered as a compile-time dependency as well, so editing it triggers a rebuild that restores any missing anchor.
+- `auto`: every `#[litter]` adds `<a id="name"></a>` in front of its link when the anchor is missing, so `litter_anchors!()` is not needed.
 
-  In a read-only checkout the update is skipped silently. Add `.litter-dox.lock` to your version control ignore file.
-
-  Requires Rust 1.89 or later.
+Updating a return document is locked with `.litter-dox.lock` (next to the document) and written atomically, so parallel crate builds can update a shared document safely.
+In `auto` mode the document is also registered as a compile-time dependency, so editing it triggers a rebuild that restores missing anchors.
+In a read-only checkout the update is skipped silently. Unknown `LITTER_DOX_ANCHORS` values are rejected at compile time.
 
 Changes to these environment variables are tracked, so Cargo rebuilds crates using `#[litter]` when a value changes.
 
@@ -168,8 +171,11 @@ The variables can be set in your shell, or per project in `.cargo/config.toml`:
 [env]
 # Cargo passes the absolute path to rustc and proc-macros.
 LITTER_DOX_ROOT = { value = "docs", relative = true }
+# Let every #[litter] item add its own anchor.
 LITTER_DOX_ANCHORS = "auto"
 ```
+
+note: in a workspace, Cargo does not read `.cargo/config.toml` files inside member crates when invoked from the workspace root. Put the config at the workspace root or set the variable in your shell.
 
 ## Acknowledgement
 
