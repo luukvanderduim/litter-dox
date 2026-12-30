@@ -630,53 +630,6 @@ fn insert_anchors(
     }
 }
 
-#[proc_macro]
-pub fn litter_anchors(item: TokenStream) -> TokenStream {
-    // K: absolute path to the return document, V: (fragment file path, anchor) pairs.
-    let mut doc_to_fragments: HashMap<PathBuf, Vec<(PathBuf, String)>> = HashMap::new();
-
-    // Regex to extract the return-link and anchor from our own generated fragments.
-    // Matches: [← Back to documentation](../README.md#anchor_name)
-    let back_link_re = regex::Regex::new(
-        r"\[← Back to documentation\]\((?P<target>[^)#\n]+)#(?P<anchor>[^)\n]+)\)",
-    )
-    .expect("back-link regex known to be valid");
-
-    if let Ok(entries) = std::fs::read_dir(&FRAGMENT_DIR.dir_path) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            // If the extension is .md
-            if path.extension().is_some_and(|e| e == "md")
-                && let Ok(content) = std::fs::read_to_string(&path)
-                && let Some(caps) = back_link_re.captures(&content)
-            {
-                let target = &caps["target"];
-                let anchor = &caps["anchor"];
-
-                let Some(fragment_dir) = path.parent() else {
-                    continue;
-                };
-                let doc_path = normalize(&fragment_dir.join(target));
-                let fragment_path = normalize(&path);
-                doc_to_fragments
-                    .entry(doc_path)
-                    .or_default()
-                    .push((fragment_path, anchor.to_string()));
-            }
-        }
-    }
-
-    for (doc_path, fragments) in doc_to_fragments {
-        let fragment_paths: HashMap<PathBuf, String> = fragments.into_iter().collect();
-
-        update_document(&doc_path, |md_content, doc_dir| {
-            insert_anchors(md_content, doc_dir, &fragment_paths)
-        });
-    }
-
-    item
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,6 +12,3 @@ fn fibonacci_n(n: u32) -> u32 {
 
 // Ensure the file is a valid executable
 fn main() {}
-
-// Call the anchors macro to update the README
-litter_dox::litter_anchors!();

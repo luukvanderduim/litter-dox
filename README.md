@@ -45,9 +45,7 @@ litter-dox = "0.1.0"
 
 note: `litter-dox` requires Rust 1.89 or later.
 
-`litter-dox` provides two macros to help refer to code fragments and back to documentation:
-1. `#[litter]`
-2. `litter_anchors!`
+`litter-dox` provides a macro to help refer to code fragments and back to documentation: `#[litter]`.
 
 ### Code fragments
 
@@ -113,20 +111,11 @@ The backlink in the generated fragment is computed relative to the fragment dire
 
 #### Anchors
 
-Anchors make the 'return to documentation' link land on the right spot. Users can add them in three ways:
+Anchors make the 'return to documentation' link land on the right spot. Users can add them in two ways:
 
 1. Add an anchor manually:
    `<a id="fibonacci"></a>`
-2. Add `litter_dox::litter_anchors!()` in a source file:
-
-   ```rust
-   litter_dox::litter_anchors!();
-   ```
-
-   This function-like proc-macro resolves relative links in the document and adds the appropriate anchor in front of any link that points to an existing fragment - provided the anchor does not already exist in the document.
-   Because link targets are resolved relative to the document, links such as `litdox/foo.md`, `./litdox/foo.md` or `crates/core/litdox/foo.md` are recognized regardless of where the document lives.
-   This flexibility allows users to move the generated anchor around to wherever they deem it fitting.
-3. Set `LITTER_DOX_ANCHORS=auto` and let every `#[litter]` item insert its own anchor into its return document. See [Environment variables](#environment-variables).
+2. Set `LITTER_DOX_ANCHORS=auto` and let every `#[litter]` item insert its own anchor into its return document. See [Environment variables](#environment-variables).
 
 note: updating a document creates a `.litter-dox.lock` file next to it. Add it to your version control ignore file.
 
@@ -139,8 +128,8 @@ Set `LITTER_DOX_PATH` to use another directory. Relative paths are resolved agai
 
 `LITTER_DOX_ANCHORS` controls whether `#[litter]` adds anchors to the return document:
 
-- `off` (default): `#[litter]` only writes fragments; add anchors manually or via `litter_anchors!()`.
-- `auto`: every `#[litter]` adds `<a id="name"></a>` in front of its link when the anchor is missing, so `litter_anchors!()` is not needed.
+- `off` (default): `#[litter]` only writes fragments; add anchors manually.
+- `auto`: every `#[litter]` adds `<a id="name"></a>` in front of its link when the anchor is missing.
 
 Updating a return document is locked with `.litter-dox.lock` (next to the document) and written atomically, so parallel crate builds can update a shared document safely.
 In `auto` mode the document is also registered as a compile-time dependency, so editing it triggers a rebuild that restores missing anchors.
