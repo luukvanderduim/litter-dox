@@ -16,10 +16,11 @@ A checklist for cutting a `litter-dox` release with `cargo-release`.
 - [ ] Review `README.md` for changed behaviour, environment variables (`LITTER_DOX_PATH`, `LITTER_DOX_ROOT`, `LITTER_DOX_ANCHORS`), and the documented Rust version.
 - [ ] Make sure `rust-version` in `Cargo.toml` matches the version documented in `README.md`.
 - [ ] Review `[package]` metadata in `Cargo.toml`: description, repository, readme, license, keywords, categories, and `include`.
-- [ ] Decide whether `litdox/` belongs in the published package. It is currently excluded by `include`; add `litdox/**/*` if consumers should receive the fragments.
 - [ ] Check for duplicate dependency versions with `cargo tree --duplicates` (expected output: none).
 - [ ] Collect breaking changes and migration notes for the release notes. For a `0.x` crate, a breaking change bumps the minor version.
 - [ ] Confirm that `[package.metadata.release].pre-release-replacements` updates version references in `README.md`; otherwise update them manually.
+
+note: `litdox/` is intentionally excluded from the published package: crates.io renders README links against GitHub, so the fragments only need to be committed. Add `litdox/**/*` to `include` if the `.crate` archive must be self-contained.
 
 ## Dry run
 
