@@ -40,7 +40,7 @@ First add `litter-dox` to dependencies in `Cargo.toml`.
 
 ```toml
 [dependencies]
-litter-dox = "0.1.0"
+litter-dox = "0.2.0"
 ```
 
 note: `litter-dox` requires Rust 1.89 or later.
