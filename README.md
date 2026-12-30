@@ -3,8 +3,6 @@
   <p>Clean literate programming for Rust programmers, without the odour.</p>
 </div>
 
-Clean [literate programming](https://en.wikipedia.org/wiki/Literate_programming) for Rust programmers, without the odour.
-
 Create simple and convenient relations between documentation and code.  
 
 `litter-dox` keeps your documentation and code in sync by generating formatted Markdown fragments from your source code. It automates the "roundtrip" between your `README.md` and your implementation, ensuring links never break and code snippets are always up-to-date.
@@ -38,7 +36,7 @@ This is achieved by versioning the fragment with its hash on disk. The on-disk f
 
 ## Usage
 
-First add `litter-dox` to dependncies in `Cargo.toml`.
+First add `litter-dox` to dependencies in `Cargo.toml`.
 
 ```toml
 [dependencies]
@@ -65,11 +63,11 @@ fn fibonacci_n(n: u32) -> u32 {
 In project docs, `README.md` by default, one can now refer to that fragment by name:
 
 ```md
-[implementation of fibonacci_n](./dox/fibonacci_n.md) 
+[implementation of fibonacci_n](./litdox/fibonacci_n.md)
 ```
 
 note: `litter-dox` supports "README.md", "readme.md", "Readme.md" or "ReadMe.md" as return document,
-but users can specify their own using the `doc` argument.
+looked up in the documentation root. Users can specify their own using the `doc` argument.
 
 #### `litter` arguments
 
@@ -102,10 +100,14 @@ struct 2D_Point {
 Markdown does not support inlining markdown files. This is why markdown fragment files include a 'return to documentation' link to make the roundtrip convenient.
 The `doc` argument allows users to specify which document to return to.
 
+`doc` is resolved relative to the documentation root: the workspace root when the crate is part of a workspace, otherwise the crate root. The default `README.md` is looked up there too. Set `LITTER_DOX_ROOT` to override the documentation root.
+
 ```Rust
 #[litter(doc: "Code.md")]
 struct Bar;
 ```
+
+The backlink in the generated fragment is computed relative to the fragment directory, so `doc: "GUIDED_TOUR.md"` works from a crate at any depth in a workspace.
 
 #### Anchors
 
@@ -113,19 +115,47 @@ Users can either manually add fragment-link anchors, or use a macro to have anch
 Manually adding anchor looks like this:
 `<a id="fibonacci"></a>`  
 
-or add `litter_dox::litter_anchors!()` in the a source file.
+or add `litter_dox::litter_anchors!()` in a source file.
 
 ```rust
 litter_dox::litter_anchors!();
 ```
 
-This function-like proc-macro will look for links matching existing fragments and add the appropriate anchor - provided the anchor does not already exist in the document.
+This function-like proc-macro resolves relative links in the document and adds the appropriate anchor in front of any link that points to an existing fragment - provided the anchor does not already exist in the document.
+Because link targets are resolved relative to the document, links such as `litdox/foo.md`, `./litdox/foo.md` or `crates/core/litdox/foo.md` are recognized regardless of where the document lives.
 This flexibility allows users to move the generated anchor around to wherever they deem it fitting.
 
 #### Environment variables
 
-As per default, fragments are stored in `litdox` in the projects manifest root.  
-Users can change this to their preferred path by setting `LITTER_DOX_PATH`.
+By default, fragments are stored in `litdox` in the crate root (`CARGO_MANIFEST_DIR`).
+Set `LITTER_DOX_PATH` to use another directory. Relative paths are resolved against the crate root; the directory is created when the first fragment is written.
+
+`LITTER_DOX_ROOT` overrides the documentation root used to resolve `doc` arguments and the default `README.md`. Relative paths are resolved against the crate root.
+
+Consider a workspace:
+
+```text
+my-project/
+├── Cargo.toml          # [workspace]
+├── README.md           # documentation root
+└── crates/
+    └── core/
+        ├── Cargo.toml
+        ├── src/lib.rs
+        └── litdox/     # default fragment directory for `core`
+```
+
+In this layout, `#[litter(doc = "GUIDED_TOUR.md")]` in `crates/core` resolves to `<workspace>/GUIDED_TOUR.md`, and the generated backlink becomes `../../../GUIDED_TOUR.md#fragment-name`.
+The documentation root is found by walking up from the crate to the nearest `Cargo.toml` declaring `[workspace]`; outside a workspace it is the crate root.
+Set `LITTER_DOX_ROOT` when that automatic detection does not match your layout, for example for an excluded crate below a workspace root, or when documentation lives in a separate directory.
+
+The variables can be set in your shell, or per project in `.cargo/config.toml`:
+
+```toml
+[env]
+# Cargo passes the absolute path to rustc and proc-macros.
+LITTER_DOX_ROOT = { value = "docs", relative = true }
+```
 
 ## Acknowledgement
 
