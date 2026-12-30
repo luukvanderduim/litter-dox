@@ -129,7 +129,8 @@ fn relative_path(from_dir: &Path, to_path: &Path) -> PathBuf {
 }
 
 fn path_to_markdown(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    path.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 fn resolve_doc(doc: &str) -> PathBuf {
