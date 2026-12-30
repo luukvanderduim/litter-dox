@@ -125,12 +125,25 @@ This function-like proc-macro resolves relative links in the document and adds t
 Because link targets are resolved relative to the document, links such as `litdox/foo.md`, `./litdox/foo.md` or `crates/core/litdox/foo.md` are recognized regardless of where the document lives.
 This flexibility allows users to move the generated anchor around to wherever they deem it fitting.
 
+As an alternative, set `LITTER_DOX_ANCHORS=auto` to let each `#[litter]` item insert its own anchor into its return document. See [Environment variables](#environment-variables).
+
 #### Environment variables
 
 By default, fragments are stored in `litdox` in the crate root (`CARGO_MANIFEST_DIR`).
 Set `LITTER_DOX_PATH` to use another directory. Relative paths are resolved against the crate root; the directory is created when the first fragment is written.
 
 `LITTER_DOX_ROOT` overrides the documentation root used to resolve `doc` arguments and the default `README.md`. Relative paths are resolved against the crate root.
+
+`LITTER_DOX_ANCHORS` controls whether `#[litter]` inserts anchors into the return document:
+
+- `off` (default): `#[litter]` only writes fragments; add anchors manually or via `litter_anchors!()`.
+- `auto`: every `#[litter]` inserts `<a id="name"></a>` in front of a matching link in its return document when the anchor is missing. The document is locked using `.litter-dox.lock` next to it and written atomically, so parallel crate builds can update a shared document safely. The document is registered as a compile-time dependency as well, so editing it triggers a rebuild that restores any missing anchor.
+
+  In a read-only checkout the update is skipped silently. Add `.litter-dox.lock` to your version control ignore file.
+
+  Requires Rust 1.89 or later.
+
+Changes to these environment variables are tracked, so Cargo rebuilds crates using `#[litter]` when a value changes.
 
 Consider a workspace:
 
@@ -155,6 +168,7 @@ The variables can be set in your shell, or per project in `.cargo/config.toml`:
 [env]
 # Cargo passes the absolute path to rustc and proc-macros.
 LITTER_DOX_ROOT = { value = "docs", relative = true }
+LITTER_DOX_ANCHORS = "auto"
 ```
 
 ## Acknowledgement

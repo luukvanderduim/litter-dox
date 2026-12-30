@@ -2,6 +2,7 @@ use proc_macro::TokenStream;
 use proc_macro2::{Ident, TokenStream as TokenStream2};
 use std::{
     borrow::Cow,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::{Component, Path, PathBuf},
     sync::LazyLock,
@@ -153,7 +154,7 @@ static README: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
 });
 
 /// Fragment directory used by the crate currently being compiled.
-/// `LITTER_DOX_PATH` is honoured even when the directory does not exist yet;
+/// `LITTER_DOX_PATH` is honored even when the directory does not exist yet;
 /// relative paths are resolved against the crate root.
 static FRAGMENT_DIR: LazyLock<FragmentDir> = LazyLock::new(|| {
     let configured = std::env::var("LITTER_DOX_PATH")
@@ -175,6 +176,37 @@ struct FragmentDir {
     /// Path to the directory where code fragment files are stored.
     dir_path: PathBuf,
 }
+
+/// Name of the lock file created next to a return document when anchors are updated.
+const LOCK_FILE_NAME: &str = ".litter-dox.lock";
+
+/// Controls whether `#[litter]` inserts anchors into the return document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnchorsMode {
+    Off,
+    Auto,
+}
+
+impl AnchorsMode {
+    fn from_env() -> std::result::Result<Self, String> {
+        match std::env::var("LITTER_DOX_ANCHORS") {
+            Ok(value) => match value.trim() {
+                "" | "off" => Ok(Self::Off),
+                "auto" => Ok(Self::Auto),
+                other => Err(format!(
+                    "Unsupported LITTER_DOX_ANCHORS value: '{other}'. Supported values are 'off' and 'auto'."
+                )),
+            },
+            Err(std::env::VarError::NotPresent) => Ok(Self::Off),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                Err("LITTER_DOX_ANCHORS must be valid Unicode; use 'off' or 'auto'.".to_string())
+            }
+        }
+    }
+}
+
+static ANCHORS_MODE: LazyLock<std::result::Result<AnchorsMode, String>> =
+    LazyLock::new(AnchorsMode::from_env);
 
 // A type to encapsulate the parsed relevant input.
 enum LitterFragment {
@@ -299,6 +331,11 @@ pub fn litter(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Obtain user supplied args, if any.
     let attr_args = parse_macro_input!(attr as ParsedAttributes);
 
+    let anchors_mode = match &*ANCHORS_MODE {
+        Ok(mode) => *mode,
+        Err(err) => return comp_error(&item2, err),
+    };
+
     // Resolve the return document relative to the documentation root
     // (`DOC_ROOT`, which falls back to the crate root).
     let return_doc_path = match attr_args.return_doc {
@@ -386,7 +423,25 @@ pub fn litter(attr: TokenStream, item: TokenStream) -> TokenStream {
         let _ = std::fs::write(&fragment_file_path, md_content);
     }
 
-    item
+    // Expression fragments only return an expression; an appended `const` item
+    // would break such attribute usages. They still get their anchor inserted.
+    let item_like = !matches!(parsed_input, LitterFragment::Fragment(_));
+
+    let mut output = item2.clone();
+
+    if item_like {
+        output.extend(env_dependency_tokens());
+    }
+
+    if anchors_mode == AnchorsMode::Auto && return_doc_path.is_file() {
+        insert_anchor_for_fragment(&return_doc_path, &fragment_file_path, &fragment_name);
+
+        if item_like {
+            output.extend(doc_dependency_tokens(&return_doc_path));
+        }
+    }
+
+    output.into()
 }
 
 // Helper function to extract an identifier from an item type.
@@ -433,11 +488,152 @@ fn format_fragment_md(
     )
 }
 
+/// Writes `content` to a temporary file next to `path`, then renames it into place.
+fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".to_string());
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        ".{file_name}.{}.{seq}.litter-dox.tmp",
+        std::process::id()
+    ));
+
+    std::fs::write(&tmp_path, content)?;
+
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+/// Locks `doc_path`, passes its content to `update` and atomically writes the result.
+///
+/// Errors are ignored: anchor updates must not break builds in read-only checkouts.
+fn update_document(doc_path: &Path, update: impl FnOnce(&str, &Path) -> Option<String>) {
+    let Some(doc_dir) = doc_path.parent() else {
+        return;
+    };
+
+    let lock_path = doc_dir.join(LOCK_FILE_NAME);
+    let Ok(lock_file) = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+    else {
+        return;
+    };
+
+    // Hold the lock until the end of this function; the OS releases it on drop.
+    if lock_file.lock().is_err() {
+        return;
+    }
+
+    let Ok(md_content) = std::fs::read_to_string(doc_path) else {
+        return;
+    };
+
+    if let Some(new_content) = update(&md_content, doc_dir) {
+        let _ = write_atomic(doc_path, &new_content);
+    }
+}
+
+/// Inserts an anchor for a single fragment into `doc_path`.
+fn insert_anchor_for_fragment(doc_path: &Path, fragment_path: &Path, anchor: &str) {
+    let fragment_path = normalize(fragment_path);
+
+    update_document(doc_path, |md_content, doc_dir| {
+        let fragment_paths = HashMap::from([(fragment_path.clone(), anchor.to_string())]);
+        insert_anchors(md_content, doc_dir, &fragment_paths)
+    });
+}
+
+/// Emits invisible compile-time dependencies on the configuration environment variables
+/// so Cargo rebuilds the crate when they change.
+fn env_dependency_tokens() -> TokenStream2 {
+    r#"const _: (Option<&str>, Option<&str>, Option<&str>) = (
+    option_env!("LITTER_DOX_PATH"),
+    option_env!("LITTER_DOX_ROOT"),
+    option_env!("LITTER_DOX_ANCHORS"),
+);"#
+    .parse()
+    .expect("env dependency snippet is valid Rust")
+}
+
+/// Emits an invisible compile-time dependency on the return document so Cargo
+/// rebuilds the crate when the document changes.
+fn doc_dependency_tokens(doc_path: &Path) -> TokenStream2 {
+    let path_literal = proc_macro2::Literal::string(&doc_path.to_string_lossy());
+    format!("const _: usize = include_str!({path_literal}).len();")
+        .parse()
+        .expect("doc dependency snippet is valid Rust")
+}
+
+/// Inserts anchors before Markdown links that resolve to one of `fragment_paths`.
+fn insert_anchors(
+    md_content: &str,
+    doc_dir: &Path,
+    fragment_paths: &HashMap<PathBuf, String>,
+) -> Option<String> {
+    static LINK_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?P<bang>!?)\[(?P<text>[^\]]+)\]\((?P<target>[^)\n]+?\.md)(?P<rest>[^)\n]*)\)",
+        )
+        .expect("link regex is a valid regex")
+    });
+
+    let mut added_this_run = HashSet::new();
+
+    let maybe_updated_md = LINK_RE.replace_all(md_content, |caps: &regex::Captures| {
+        let full_link = &caps[0];
+
+        // Leave image links alone.
+        if !caps["bang"].is_empty() {
+            return full_link.to_string();
+        }
+
+        let raw_target = &caps["target"];
+
+        // Ignore URLs and site-root-relative links.
+        if raw_target.starts_with('/') || raw_target.contains("://") {
+            return full_link.to_string();
+        }
+
+        let link_path = normalize(&doc_dir.join(raw_target));
+        let Some(name) = fragment_paths.get(&link_path) else {
+            return full_link.to_string();
+        };
+
+        let anchor_html = format!(r#"<a id="{}"></a>"#, name);
+
+        // Insert anchor if it isn't already in the file and wasn't added
+        // yet during this run.
+        if !md_content.contains(&anchor_html) && added_this_run.insert(name.clone()) {
+            format!("{}{}", anchor_html, full_link)
+        } else {
+            full_link.to_string()
+        }
+    });
+
+    match maybe_updated_md {
+        Cow::Owned(new_content) if new_content != md_content => Some(new_content),
+        _ => None,
+    }
+}
+
 #[proc_macro]
 pub fn litter_anchors(item: TokenStream) -> TokenStream {
     // K: absolute path to the return document, V: (fragment file path, anchor) pairs.
-    let mut doc_to_fragments: std::collections::HashMap<PathBuf, Vec<(PathBuf, String)>> =
-        std::collections::HashMap::new();
+    let mut doc_to_fragments: HashMap<PathBuf, Vec<(PathBuf, String)>> = HashMap::new();
 
     // Regex to extract the return-link and anchor from our own generated fragments.
     // Matches: [← Back to documentation](../README.md#anchor_name)
@@ -470,62 +666,12 @@ pub fn litter_anchors(item: TokenStream) -> TokenStream {
         }
     }
 
-    // Find every Markdown link to a .md document. Whether it points to one of
-    // our fragments is decided below by resolving it relative to the document.
-    let link_re = regex::Regex::new(
-        r"(?P<bang>!?)\[(?P<text>[^\]]+)\]\((?P<target>[^)\n]+?\.md)(?P<rest>[^)\n]*)\)",
-    )
-    .expect("link regex is a valid regex");
-
     for (doc_path, fragments) in doc_to_fragments {
-        let Ok(md_content) = std::fs::read_to_string(&doc_path) else {
-            continue;
-        };
+        let fragment_paths: HashMap<PathBuf, String> = fragments.into_iter().collect();
 
-        let Some(doc_dir) = doc_path.parent() else {
-            continue;
-        };
-
-        let fragment_paths: std::collections::HashMap<PathBuf, String> =
-            fragments.into_iter().collect();
-
-        let mut added_this_run = std::collections::HashSet::new();
-
-        let maybe_updated_md = link_re.replace_all(&md_content, |caps: &regex::Captures| {
-            let full_link = &caps[0];
-
-            // Leave image links alone.
-            if !caps["bang"].is_empty() {
-                return full_link.to_string();
-            }
-
-            let raw_target = &caps["target"];
-
-            // Ignore URLs and site-root-relative links.
-            if raw_target.starts_with('/') || raw_target.contains("://") {
-                return full_link.to_string();
-            }
-
-            let link_path = normalize(&doc_dir.join(raw_target));
-            let Some(name) = fragment_paths.get(&link_path) else {
-                return full_link.to_string();
-            };
-
-            let anchor_html = format!(r#"<a id="{}"></a>"#, name);
-
-            // Insert anchor if it isn't already in the file and wasn't added
-            // yet during this macro run.
-            if !md_content.contains(&anchor_html) && added_this_run.insert(name.clone()) {
-                format!("{}{}", anchor_html, full_link)
-            } else {
-                full_link.to_string()
-            }
+        update_document(&doc_path, |md_content, doc_dir| {
+            insert_anchors(md_content, doc_dir, &fragment_paths)
         });
-
-        // If maybe_updated_md is an Owned variant, it has indeed been updated.
-        if let Cow::Owned(new_content) = maybe_updated_md {
-            let _ = std::fs::write(doc_path, new_content);
-        }
     }
 
     item
@@ -578,5 +724,62 @@ mod tests {
             normalize(&Path::new("/workspace/crates").join("aha-core/litdox/../litdox/foo.md")),
             fragment
         );
+    }
+
+    #[test]
+    fn insert_anchors_adds_anchor_for_matching_fragment() {
+        let doc_dir = Path::new("/workspace");
+        let fragment_path = normalize(Path::new("/workspace/crates/core/litdox/foo.md"));
+        let fragment_paths = HashMap::from([(fragment_path, "foo".to_string())]);
+        let doc = "[implementation](crates/core/litdox/foo.md)\n";
+
+        let updated = insert_anchors(doc, doc_dir, &fragment_paths).expect("anchor inserted");
+        assert_eq!(
+            updated,
+            "<a id=\"foo\"></a>[implementation](crates/core/litdox/foo.md)\n"
+        );
+    }
+
+    #[test]
+    fn insert_anchors_skips_existing_anchor() {
+        let doc_dir = Path::new("/workspace");
+        let fragment_path = normalize(Path::new("/workspace/crates/core/litdox/foo.md"));
+        let fragment_paths = HashMap::from([(fragment_path, "foo".to_string())]);
+        let doc = "<a id=\"foo\"></a>[implementation](crates/core/litdox/foo.md)\n";
+
+        assert!(insert_anchors(doc, doc_dir, &fragment_paths).is_none());
+    }
+
+    #[test]
+    fn insert_anchors_ignores_unrelated_documents() {
+        let doc_dir = Path::new("/workspace");
+        let fragment_path = normalize(Path::new("/workspace/crates/core/litdox/foo.md"));
+        let fragment_paths = HashMap::from([(fragment_path, "foo".to_string())]);
+        let doc = "[guide](docs/guide.md)\n";
+
+        assert!(insert_anchors(doc, doc_dir, &fragment_paths).is_none());
+    }
+
+    #[test]
+    fn update_document_writes_changed_content() {
+        let dir = std::env::temp_dir().join(format!(
+            "litter-dox-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time is after unix epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir created");
+        let doc = dir.join("README.md");
+        std::fs::write(&doc, "before\n").expect("doc written");
+
+        update_document(&doc, |content, _| Some(format!("{content}after\n")));
+
+        assert_eq!(
+            std::fs::read_to_string(&doc).expect("doc readable"),
+            "before\nafter\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
