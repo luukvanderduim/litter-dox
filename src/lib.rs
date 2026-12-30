@@ -3,61 +3,186 @@ use proc_macro2::{Ident, TokenStream as TokenStream2};
 use std::{
     borrow::Cow,
     hash::{DefaultHasher, Hash, Hasher},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::LazyLock,
 };
 use syn::{Item, LitStr, Token, parse_macro_input};
 
 type Result<T> = std::result::Result<T, syn::Error>;
 
-// Where the project's manifest directory is located - with fallback.
-static PROJECT_ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
+/// Directory of the crate currently being compiled.
+static CRATE_ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
     std::env::var("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 });
+
+/// Directory used to resolve documentation paths.
+/// Prefers `LITTER_DOX_ROOT`, otherwise walks up to the manifest declaring `[workspace]`,
+/// falling back to the crate root.
+static DOC_ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
+    if let Ok(root) = std::env::var("LITTER_DOX_ROOT")
+        && !root.is_empty()
+    {
+        let path = PathBuf::from(root);
+        return if path.is_absolute() {
+            normalize(&path)
+        } else {
+            normalize(&CRATE_ROOT.join(path))
+        };
+    }
+
+    let mut dir = CRATE_ROOT.as_path();
+    loop {
+        let manifest = dir.join("Cargo.toml");
+        if manifest.is_file() && manifest_declares_workspace(&manifest) {
+            return normalize(dir);
+        }
+        match dir.parent() {
+            Some(parent) => dir = parent,
+            None => return normalize(&CRATE_ROOT),
+        }
+    }
+});
+
+fn manifest_declares_workspace(manifest: &Path) -> bool {
+    std::fs::read_to_string(manifest)
+        .map(|content| {
+            content.lines().any(|line| {
+                let line = line.trim();
+                line == "[workspace]" || line.starts_with("[workspace.")
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Lexically resolves `.` and `..` components without touching the filesystem.
+fn normalize(path: &Path) -> PathBuf {
+    let mut parts: Vec<Component<'_>> = Vec::new();
+
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match parts.last() {
+                Some(Component::Normal(_)) => {
+                    parts.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => parts.push(component),
+            },
+            other => parts.push(other),
+        }
+    }
+
+    let mut normalized = PathBuf::new();
+    for part in parts {
+        normalized.push(part.as_os_str());
+    }
+
+    if normalized.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        normalized
+    }
+}
+
+/// Computes `to_path` relative to `from_dir`.
+fn relative_path(from_dir: &Path, to_path: &Path) -> PathBuf {
+    let from = normalize(from_dir);
+    let to = normalize(to_path);
+
+    let from_prefix: Vec<_> = from
+        .components()
+        .take_while(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
+        .collect();
+    let to_prefix: Vec<_> = to
+        .components()
+        .take_while(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
+        .collect();
+
+    if from_prefix != to_prefix {
+        return to;
+    }
+
+    let from_components: Vec<_> = from.components().collect();
+    let to_components: Vec<_> = to.components().collect();
+
+    let common = from_components
+        .iter()
+        .zip(&to_components)
+        .take_while(|(a, b)| a == b)
+        .count();
+
+    let mut relative = PathBuf::new();
+    for _ in &from_components[common..] {
+        relative.push("..");
+    }
+    for component in &to_components[common..] {
+        relative.push(component.as_os_str());
+    }
+
+    if relative.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        relative
+    }
+}
+
+fn path_to_markdown(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn resolve_doc(doc: &str) -> PathBuf {
+    let path = Path::new(doc);
+    if path.is_absolute() {
+        normalize(path)
+    } else {
+        normalize(&DOC_ROOT.join(path))
+    }
+}
 
 static README_VARIANTS: &[&str] = &["README.md", "readme.md", "Readme.md", "ReadMe.md"];
-static README: LazyLock<Option<String>> = LazyLock::new(|| {
+
+/// Default return document, resolved relative to the documentation root.
+static README: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     README_VARIANTS
         .iter()
-        .find(|&&v| Path::new(v).exists())
-        .map(|&v| v.to_string())
+        .map(|name| DOC_ROOT.join(name))
+        .find(|path| path.is_file())
 });
 
-/// This is set to the `LITTER_DOX_PATH` env variable, `"litdox"` or PROJECT_ROOT in this order.
+/// Fragment directory used by the crate currently being compiled.
+/// `LITTER_DOX_PATH` is honoured even when the directory does not exist yet;
+/// relative paths are resolved against the crate root.
 static FRAGMENT_DIR: LazyLock<FragmentDir> = LazyLock::new(|| {
-    let path = std::env::var("LITTER_DOX_PATH")
-        .ok() // -> Option
-        .map(PathBuf::from)
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| {
-            let local = PROJECT_ROOT.join("litdox");
-            if local.exists() {
-                local
-            } else {
-                PROJECT_ROOT.clone()
-            }
-        });
+    let configured = std::env::var("LITTER_DOX_PATH")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
 
-    let dir_name = path
+    let dir_path = match configured {
+        Some(path) if path.is_absolute() => normalize(&path),
+        Some(path) => normalize(&CRATE_ROOT.join(path)),
+        None => normalize(&CRATE_ROOT.join("litdox")),
+    };
+
+    let dir_name = dir_path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
-        .expect("path always resolves to path");
+        .expect("fragment directory has a file name");
 
     FragmentDir {
-        dir_path: path,
+        dir_path,
         escaped_dir_name: regex::escape(&dir_name),
     }
 });
 
 /// The directory where code fragment files are stored and the escaped folder name for use in regex patterns.
-/// This is set to the `LITTER_DOX_PATH` env variable, or `"litdox"` if that is not set or if all else fails PWD `"."` is used.
 struct FragmentDir {
     /// Path to the directory where code fragment files are stored.
     dir_path: PathBuf,
 
-    /// Regex escaped dir name.
+    /// Regex escaped directory name.
     escaped_dir_name: String,
 }
 
@@ -184,16 +309,19 @@ pub fn litter(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Obtain user supplied args, if any.
     let attr_args = parse_macro_input!(attr as ParsedAttributes);
 
-    // Determine the return doc name (if any) or handle error
-    let return_doc_name = if let Some(rd) = attr_args.return_doc {
-        rd
-    } else if let Some(rd) = &*README {
-        rd.clone()
-    } else {
-        return comp_error(
-            &item2,
-            "No 'README.md' found in project root. Either create one or specify a return document using #[litter(doc = \"Other.md\")].",
-        );
+    // Resolve the return document relative to the documentation root
+    // (`DOC_ROOT`, which falls back to the crate root).
+    let return_doc_path = match attr_args.return_doc {
+        Some(doc) => resolve_doc(&doc),
+        None => match &*README {
+            Some(readme) => readme.clone(),
+            None => {
+                return comp_error(
+                    &item2,
+                    "No 'README.md' found in documentation root. Either create one or specify a return document using #[litter(doc = \"Other.md\")].",
+                );
+            }
+        },
     };
 
     // Parse to name and input into litter relevant scope.
@@ -256,8 +384,13 @@ pub fn litter(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     if needs_write {
         // Create the content with the hash embedded as an HTML comment on the first line
-        let md_content =
-            format_fragment_md(&formatted_fragment, &fragment_name, &return_doc_name, hash);
+        let md_content = format_fragment_md(
+            &formatted_fragment,
+            &fragment_name,
+            &return_doc_path,
+            &FRAGMENT_DIR.dir_path,
+            hash,
+        );
 
         let _ = std::fs::create_dir_all(&FRAGMENT_DIR.dir_path);
         let _ = std::fs::write(&fragment_file_path, md_content);
@@ -287,8 +420,16 @@ fn comp_error(item: &TokenStream2, err: &str) -> TokenStream {
 }
 
 /// A helper to standardize formatted Markdown output.
-fn format_fragment_md(code: &str, name: &str, return_doc: &str, hash: u64) -> String {
+fn format_fragment_md(
+    code: &str,
+    name: &str,
+    return_doc: &Path,
+    fragment_dir: &Path,
+    hash: u64,
+) -> String {
     let version_comment = format!("<!-- litter-hash: {:07x} -->\n", hash);
+    let backlink = relative_path(fragment_dir, return_doc);
+    let backlink = path_to_markdown(&backlink);
 
     // We place the link outside the code block to enable code copying,
     // and use the anchor (#name) to jump back to the exact location in the source doc.
@@ -298,7 +439,7 @@ fn format_fragment_md(code: &str, name: &str, return_doc: &str, hash: u64) -> St
         ```rust\n\
         {code}\n\
         ```\n\n\
-        [← Back to documentation](../{return_doc}#{name})"
+        [← Back to documentation]({backlink}#{name})"
     )
 }
 
@@ -311,7 +452,7 @@ pub fn litter_anchors(item: TokenStream) -> TokenStream {
     // Regex to extract the return-link and anchor from our own generated fragments.
     // Matches: [← Back to documentation](../README.md#anchor_name)
     let back_link_re = regex::Regex::new(
-        r"\[← Back to documentation\]\((?:\./)?(?:\.\./)?(?P<doc>[^#]+)#(?P<anchor>[^)]+)\)",
+        r"\[← Back to documentation\]\((?P<target>[^)#\n]+)#(?P<anchor>[^)\n]+)\)",
     )
     .expect("back-link regex known to be valid");
 
@@ -323,10 +464,13 @@ pub fn litter_anchors(item: TokenStream) -> TokenStream {
                 && let Ok(content) = std::fs::read_to_string(&path)
                 && let Some(caps) = back_link_re.captures(&content)
             {
-                let doc_name = &caps["doc"];
+                let target = &caps["target"];
                 let anchor = &caps["anchor"];
 
-                let doc_path = PROJECT_ROOT.join(doc_name);
+                let Some(fragment_dir) = path.parent() else {
+                    continue;
+                };
+                let doc_path = normalize(&fragment_dir.join(target));
                 doc_to_fragments
                     .entry(doc_path)
                     .or_default() // existing or a new &mut Vec<String> for anchors.
@@ -374,4 +518,32 @@ pub fn litter_anchors(item: TokenStream) -> TokenStream {
     }
 
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_resolves_dot_and_parent_components() {
+        assert_eq!(
+            normalize(Path::new("/workspace/crates/../README.md")),
+            PathBuf::from("/workspace/README.md")
+        );
+        assert_eq!(
+            normalize(Path::new("crates/aha-core/litdox/../../README.md")),
+            PathBuf::from("crates/README.md")
+        );
+    }
+
+    #[test]
+    fn relative_path_computes_backlink_depth() {
+        let fragment_dir = Path::new("/workspace/crates/aha-core/litdox");
+        let doc = Path::new("/workspace/GUIDED_TOUR.md");
+
+        assert_eq!(
+            relative_path(fragment_dir, doc),
+            PathBuf::from("../../../GUIDED_TOUR.md")
+        );
+    }
 }
