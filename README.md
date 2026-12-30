@@ -174,7 +174,11 @@ If you wish to engage with literate programming for anything remotely serious, y
 
 ## LLM use
 
+This crate liberally used LLMs to generate code, documentation and provide guidance.
+
 Gemini Flash 3 was useful as teacher, sparring partner and knowledge base.
+also
+DeepSeek v4.1 Flash 1214 was very helpful.
 
 ## License
 
