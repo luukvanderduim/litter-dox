@@ -166,24 +166,13 @@ static FRAGMENT_DIR: LazyLock<FragmentDir> = LazyLock::new(|| {
         None => normalize(&CRATE_ROOT.join("litdox")),
     };
 
-    let dir_name = dir_path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .expect("fragment directory has a file name");
-
-    FragmentDir {
-        dir_path,
-        escaped_dir_name: regex::escape(&dir_name),
-    }
+    FragmentDir { dir_path }
 });
 
-/// The directory where code fragment files are stored and the escaped folder name for use in regex patterns.
+/// The directory where code fragment files are stored.
 struct FragmentDir {
     /// Path to the directory where code fragment files are stored.
     dir_path: PathBuf,
-
-    /// Regex escaped directory name.
-    escaped_dir_name: String,
 }
 
 // A type to encapsulate the parsed relevant input.
@@ -445,8 +434,8 @@ fn format_fragment_md(
 
 #[proc_macro]
 pub fn litter_anchors(item: TokenStream) -> TokenStream {
-    // K: Return document, V: anchor(s)
-    let mut doc_to_fragments: std::collections::HashMap<PathBuf, Vec<String>> =
+    // K: absolute path to the return document, V: (fragment file path, anchor) pairs.
+    let mut doc_to_fragments: std::collections::HashMap<PathBuf, Vec<(PathBuf, String)>> =
         std::collections::HashMap::new();
 
     // Regex to extract the return-link and anchor from our own generated fragments.
@@ -471,20 +460,20 @@ pub fn litter_anchors(item: TokenStream) -> TokenStream {
                     continue;
                 };
                 let doc_path = normalize(&fragment_dir.join(target));
+                let fragment_path = normalize(&path);
                 doc_to_fragments
                     .entry(doc_path)
-                    .or_default() // existing or a new &mut Vec<String> for anchors.
-                    .push(anchor.to_string());
+                    .or_default()
+                    .push((fragment_path, anchor.to_string()));
             }
         }
     }
 
-    // The regex crate supports named capture groups (?P<text>.+?)
-    // (...) a group, ?P<text> named "text", +. matches one or more characters, ? indicates laxy matching.
-    let link_re = regex::Regex::new(&format!(
-        r"\[(?P<text>.+?)\]\((?:\./)?(?P<path>{}/(?P<name>[^/)]+)\.md)\)",
-        FRAGMENT_DIR.escaped_dir_name
-    ))
+    // Find every Markdown link to a .md document. Whether it points to one of
+    // our fragments is decided below by resolving it relative to the document.
+    let link_re = regex::Regex::new(
+        r"(?P<bang>!?)\[(?P<text>[^\]]+)\]\((?P<target>[^)\n]+?\.md)(?P<rest>[^)\n]*)\)",
+    )
     .expect("link regex is a valid regex");
 
     for (doc_path, fragments) in doc_to_fragments {
@@ -492,19 +481,40 @@ pub fn litter_anchors(item: TokenStream) -> TokenStream {
             continue;
         };
 
+        let Some(doc_dir) = doc_path.parent() else {
+            continue;
+        };
+
+        let fragment_paths: std::collections::HashMap<PathBuf, String> =
+            fragments.into_iter().collect();
+
         let mut added_this_run = std::collections::HashSet::new();
 
         let maybe_updated_md = link_re.replace_all(&md_content, |caps: &regex::Captures| {
-            let name = &caps["name"];
-            let full_link = &caps[0]; // Full return link string
+            let full_link = &caps[0];
+
+            // Leave image links alone.
+            if !caps["bang"].is_empty() {
+                return full_link.to_string();
+            }
+
+            let raw_target = &caps["target"];
+
+            // Ignore URLs and site-root-relative links.
+            if raw_target.starts_with('/') || raw_target.contains("://") {
+                return full_link.to_string();
+            }
+
+            let link_path = normalize(&doc_dir.join(raw_target));
+            let Some(name) = fragment_paths.get(&link_path) else {
+                return full_link.to_string();
+            };
+
             let anchor_html = format!(r#"<a id="{}"></a>"#, name);
 
-            // Insert anchor if the fragment exists, isn't already in the file,
-            // and wasn't added yet during this macro run.
-            if fragments.contains(&name.to_string())
-                && !md_content.contains(&anchor_html)
-                && added_this_run.insert(name.to_string())
-            {
+            // Insert anchor if it isn't already in the file and wasn't added
+            // yet during this macro run.
+            if !md_content.contains(&anchor_html) && added_this_run.insert(name.clone()) {
                 format!("{}{}", anchor_html, full_link)
             } else {
                 full_link.to_string()
@@ -544,6 +554,28 @@ mod tests {
         assert_eq!(
             relative_path(fragment_dir, doc),
             PathBuf::from("../../../GUIDED_TOUR.md")
+        );
+    }
+
+    #[test]
+    fn link_targets_resolve_to_the_same_fragment() {
+        let fragment = normalize(Path::new("/workspace/crates/aha-core/litdox/foo.md"));
+
+        assert_eq!(
+            normalize(&Path::new("/workspace").join("crates/aha-core/litdox/foo.md")),
+            fragment
+        );
+        assert_eq!(
+            normalize(&Path::new("/workspace").join("./crates/aha-core/litdox/foo.md")),
+            fragment
+        );
+        assert_eq!(
+            normalize(&Path::new("/workspace/crates/aha-core").join("./litdox/foo.md")),
+            fragment
+        );
+        assert_eq!(
+            normalize(&Path::new("/workspace/crates").join("aha-core/litdox/../litdox/foo.md")),
+            fragment
         );
     }
 }
