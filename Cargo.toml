@@ -16,18 +16,19 @@ include = ["src/**/*", "LICENSE-*", "README.md", "Cargo.toml"]
 proc-macro = true
 
 [dependencies]
-regex = { version = "1.12.3", default-features = false, features = [
+regex = { version = "1.13", default-features = false, features = [
     "std",
     "unicode",
 ] }
-syn = { version = "2.0", default-features = false, features = [
+syn = { version = "3.0", default-features = false, features = [
     "clone-impls",
     "extra-traits",
+    "full",
     "parsing",
     "printing",
     "proc-macro",
 ] }
-prettyplease = "0.2.37"
+prettyplease = "0.3"
 proc-macro2 = { version = "1.0", default-features = false, features = [
     "proc-macro",
 ] }

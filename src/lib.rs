@@ -231,6 +231,7 @@ impl LitterFragment {
                     shebang: None,
                     attrs: vec![],
                     items: vec![(**i).clone()],
+                    frontmatter: None,
                 };
                 prettyplease::unparse(&file)
             }
@@ -447,14 +448,18 @@ pub fn litter(attr: TokenStream, item: TokenStream) -> TokenStream {
 // Helper function to extract an identifier from an item type.
 fn get_item_ident(item: &syn::Item) -> Option<&syn::Ident> {
     match item {
-        Item::Fn(i) => Some(&i.sig.ident),
-        Item::Struct(i) => Some(&i.ident),
-        Item::Enum(i) => Some(&i.ident),
         Item::Const(i) => Some(&i.ident),
-        Item::Static(i) => Some(&i.ident),
-        Item::Type(i) => Some(&i.ident),
-        Item::Trait(i) => Some(&i.ident),
+        Item::Enum(i) => Some(&i.ident),
+        Item::ExternCrate(i) => Some(&i.ident),
+        Item::Fn(i) => Some(&i.sig.ident),
+        Item::Macro(i) => i.ident.as_ref(),
         Item::Mod(i) => Some(&i.ident),
+        Item::Static(i) => Some(&i.ident),
+        Item::Struct(i) => Some(&i.ident),
+        Item::Trait(i) => Some(&i.ident),
+        Item::TraitAlias(i) => Some(&i.ident),
+        Item::Type(i) => Some(&i.ident),
+        Item::Union(i) => Some(&i.ident),
         _ => None,
     }
 }
@@ -526,6 +531,7 @@ fn update_document(doc_path: &Path, update: impl FnOnce(&str, &Path) -> Option<S
     let lock_path = doc_dir.join(LOCK_FILE_NAME);
     let Ok(lock_file) = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&lock_path)
@@ -734,5 +740,34 @@ mod tests {
             "before\nafter\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn get_item_ident_handles_named_items() {
+        let cases = [
+            ("fn foo() {}", Some("foo")),
+            ("struct Bar;", Some("Bar")),
+            ("enum Baz { A }", Some("Baz")),
+            ("const X: u8 = 0;", Some("X")),
+            ("static S: u8 = 0;", Some("S")),
+            ("type T = u8;", Some("T")),
+            ("trait Tr {}", Some("Tr")),
+            ("mod m {}", Some("m")),
+            ("union U { a: u8 }", Some("U")),
+            ("trait Alias = Send;", Some("Alias")),
+            ("extern crate some_crate;", Some("some_crate")),
+            ("macro_rules! named { () => {} }", Some("named")),
+            ("impl Foo {}", None),
+            ("foo!();", None),
+        ];
+
+        for (source, expected) in cases {
+            let item = syn::parse_str::<Item>(source).expect("item parses");
+            assert_eq!(
+                get_item_ident(&item).map(|ident| ident.to_string()),
+                expected.map(str::to_string),
+                "unexpected ident for: {source}"
+            );
+        }
     }
 }

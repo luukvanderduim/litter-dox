@@ -1,4 +1,4 @@
-<!-- litter-hash: 72ea20f -->
+<!-- litter-hash: a364cd6 -->
 ### Source Fragment: `fibonacci`
 
 ```rust

@@ -1,4 +1,4 @@
-<!-- litter-hash: 86cb024 -->
+<!-- litter-hash: 40b3192 -->
 ### Source Fragment: `my_test_fn`
 
 ```rust
